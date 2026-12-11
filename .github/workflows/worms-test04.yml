@@ -1,0 +1,295 @@
+name: Build Afterlife Worms TEST 04
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/worms-test04.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Apply Worms TEST 04
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          src = Path('android/launcher/app/src/main/java/com/zettabridge/launcher')
+
+          def replace(path, old, new):
+              text = path.read_text()
+              if text.count(old) != 1:
+                  raise SystemExit(f'Unexpected source: {path}')
+              path.write_text(text.replace(old, new, 1))
+
+          replace(src / 'PluginContext.java',
+              '    @Override\n    public File getObbDir() {',
+              '''    // TEST 04: legacy read check for Worms' explicitly imported expansion file only.
+              @Override
+              public int checkSelfPermission(String permission) {
+                  if ("com.worms2armageddon.app".equals(plugin.packageName)
+                          && "android.permission.READ_EXTERNAL_STORAGE".equals(permission)) {
+                      boolean readable = false;
+                      File dir = getObbDir();
+                      if (dir != null) {
+                          File obb = new File(dir, "main.43.com.worms2armageddon.app.obb");
+                          if (obb.isFile() && obb.length() == 92275725L) {
+                              try (FileInputStream in = new FileInputStream(obb)) {
+                                  readable = in.read() != -1;
+                              } catch (java.io.IOException | SecurityException ignored) {
+                                  // Fall back to the real host permission result.
+                              }
+                          }
+                      }
+                      String result = "Worms TEST 04: imported OBB readable=" + readable;
+                      Log.i("zb-launcher", result);
+                      try {
+                          File reports = getBaseContext().getExternalFilesDir(null);
+                          if (reports != null) {
+                              java.nio.file.Files.write(new File(reports, "worms-storage-test.txt").toPath(),
+                                      result.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                          }
+                      } catch (java.io.IOException | RuntimeException ignored) { }
+                      // Virtual answer only; no Android storage permission is granted to the host.
+                      if (readable) return PackageManager.PERMISSION_GRANTED;
+                  }
+                  return super.checkSelfPermission(permission);
+              }
+
+              @Override
+              public File getObbDir() {''')
+
+          replace(src / 'Diagnostics.java',
+              '        if (file == null || !file.isFile()) return null;\n        try {\n            String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);\n            return text.isEmpty() ? null : text;',
+              '''        try {
+                      String text = file != null && file.isFile()
+                              ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
+                      File dir = context.getExternalFilesDir(null);
+                      File storage = dir == null ? null : new File(dir, "worms-storage-test.txt");
+                      if (storage != null && storage.isFile()) {
+                          text += "\\n" + new String(Files.readAllBytes(storage.toPath()), StandardCharsets.UTF_8);
+                      }
+                      return text.isEmpty() ? null : text;''')
+
+          replace(Path('android/launcher/app/build.gradle.kts'),
+              'applicationId = "etonedemid.afterlife.manager"',
+              'applicationId = "etonedemid.afterlife.manager.wormstest04"')
+          replace(Path('android/launcher/app/build.gradle.kts'),
+              'versionName = "0.1.2"', 'versionName = "0.1.2-worms-test04"')
+          replace(Path('android/launcher/app/src/main/AndroidManifest.xml'),
+              'android:label="Afterlife Manager"', 'android:label="Afterlife Worms TEST 04"')
+          print('Worms TEST 04 source patch applied')
+          # TEST 04: record Java activity transitions and errors without changing guest behavior.
+          replace(src / 'Diagnostics.java',
+              '    /** Copies text to the clipboard under `label`; false when the clipboard is unavailable. */',
+              '''    static void trace(Context context, String message) {
+                  try {
+                      File dir = context.getExternalFilesDir(null);
+                      if (dir == null) return;
+                      try (FileOutputStream out = new FileOutputStream(new File(dir, "worms-java-trace.txt"), true)) {
+                          out.write((System.currentTimeMillis() + " " + message + "\\n").getBytes(StandardCharsets.UTF_8));
+                      }
+                  } catch (Exception ignored) { }
+              }
+
+              /** Copies text to the clipboard under `label`; false when the clipboard is unavailable. */''')
+          replace(src / 'Diagnostics.java',
+              '            return text.isEmpty() ? null : text;',
+              '''            if (dir != null) {
+                          for (String name : new String[]{"worms-java-trace.txt", "zb-errors.txt"}) {
+                              File f = new File(dir, name);
+                              if (f.isFile()) {
+                                  byte[] bytes = Files.readAllBytes(f.toPath());
+                                  int start = Math.max(0, bytes.length - 32000);
+                                  text += "\\n--- " + name + " ---\\n" + new String(bytes, start, bytes.length - start, StandardCharsets.UTF_8);
+                              }
+                          }
+                      }
+                      return text.isEmpty() ? null : text;''')
+          replace(src / 'GuestLaunchActivity.java',
+              '        runtime.load(packageName);',
+              '''        if ("com.worms2armageddon.app".equals(packageName)) {
+                      FileTraceReset.reset(this);
+                      Diagnostics.trace(this, "Launch " + packageName + " launcher=" + record.launcherActivity);
+                  }
+                  runtime.load(packageName);''')
+          (src / 'FileTraceReset.java').write_text('''package com.zettabridge.launcher;
+          import android.content.Context;
+          import java.io.File;
+          final class FileTraceReset {
+              static void reset(Context c) {
+                  File dir = c.getExternalFilesDir(null);
+                  if (dir == null) return;
+                  for (String name : new String[]{"worms-java-trace.txt", "worms-storage-test.txt"}) {
+                      new File(dir, name).delete();
+                  }
+              }
+          }
+          ''')
+          replace(src / 'GuestInstrumentation.java',
+              '        runtime.prepareActivity(activity, icicle);\n        base.callActivityOnCreate(activity, icicle);\n        GuestWindowStyle.afterCreate(activity);',
+              '''        trace(activity, "onCreate ENTER");
+                  try {
+                      runtime.prepareActivity(activity, icicle);
+                      base.callActivityOnCreate(activity, icicle);
+                      GuestWindowStyle.afterCreate(activity);
+                      trace(activity, "onCreate EXIT");
+                  } catch (RuntimeException | Error t) {
+                      Diagnostics.report(activity, "activity onCreate failed: " + activity.getClass().getName(), t, false);
+                      throw t;
+                  }''')
+          replace(src / 'GuestInstrumentation.java',
+              '    @Override\n    public void callActivityOnDestroy(Activity activity) {',
+              '''    private static void trace(Activity activity, String event) {
+                  String name = activity.getClass().getName();
+                  if (name.startsWith("com.worms2armageddon.") || name.startsWith("com.team17.")) {
+                      Diagnostics.trace(activity, event + " " + name + " finishing=" + activity.isFinishing());
+                  }
+              }
+
+              @Override
+              public void callActivityOnStart(Activity activity) {
+                  trace(activity, "onStart ENTER");
+                  base.callActivityOnStart(activity);
+                  trace(activity, "onStart EXIT");
+              }
+
+              @Override
+              public void callActivityOnResume(Activity activity) {
+                  trace(activity, "onResume ENTER");
+                  base.callActivityOnResume(activity);
+                  trace(activity, "onResume EXIT");
+              }
+
+              @Override
+              public void callActivityOnPause(Activity activity) {
+                  trace(activity, "onPause");
+                  base.callActivityOnPause(activity);
+              }
+
+              @Override
+              public void callActivityOnStop(Activity activity) {
+                  trace(activity, "onStop");
+                  base.callActivityOnStop(activity);
+              }
+
+              @Override
+              public void callActivityOnDestroy(Activity activity) {
+                  trace(activity, "onDestroy");''')
+          replace(src / 'GuestRuntime.java',
+              '                if (ai != null) return stubIntent(p, ai, intent);',
+              '''                if (ai != null) {
+                              if ("com.worms2armageddon.app".equals(p.packageName)) {
+                                  Diagnostics.trace(host, "route " + intent.getComponent() + " -> " + ai.name);
+                              }
+                              return stubIntent(p, ai, intent);
+                          }''')
+          print('TEST 04 tracing applied')
+          manifest = Path('android/launcher/app/src/main/AndroidManifest.xml')
+          replace(manifest,
+              '    <uses-permission android:name="android.permission.WAKE_LOCK" />',
+              '''    <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="com.android.vending.CHECK_LICENSE" />
+              <queries>
+                  <package android:name="com.android.vending" />
+              </queries>''')
+
+          replace(src / 'PluginContext.java',
+              '        return super.bindService(service, conn, flags);\n    }\n\n    @Override\n    public boolean bindService(Intent service, ServiceConnection conn, BindServiceFlags flags) {',
+              '''        if (service != null && "com.android.vending.licensing.ILicensingService".equals(service.getAction())) {
+                      Context host = getBaseContext();
+                      Diagnostics.trace(host, "LVL bind: host=" + host.getPackageName()
+                              + " permission=" + host.checkSelfPermission("com.android.vending.CHECK_LICENSE"));
+                      try {
+                          boolean bound = super.bindService(service, conn, flags);
+                          Diagnostics.trace(host, "LVL real bind result=" + bound);
+                          return bound;
+                      } catch (SecurityException e) {
+                          Diagnostics.trace(host, "LVL real bind denied: " + e.getMessage());
+                          throw e;
+                      }
+                  }
+                  return super.bindService(service, conn, flags);
+              }
+
+              @Override
+              public boolean bindService(Intent service, ServiceConnection conn, BindServiceFlags flags) {''')
+          print('TEST 04: official Google Play licensing permission and real bind diagnostics applied')
+          # TEST 04: read-only OBB diagnostics and actual Play response logging.
+          replace(src / 'GuestInstrumentation.java',
+              '            runtime.prepareActivity(activity, icicle);\n            base.callActivityOnCreate(activity, icicle);',
+              '''            runtime.prepareActivity(activity, icicle);
+                      WormsProbe.inspect(activity);
+                      base.callActivityOnCreate(activity, icicle);''')
+          replace(src / 'Diagnostics.java',
+              '            return text.isEmpty() ? null : text;',
+              '''            text += "\\n--- Google Play license diagnostics ---\\n" + WormsProbe.playResponse(context);
+                      return text.isEmpty() ? null : text;''')
+          replace(src / 'GuestLaunchActivity.java',
+              '            FileTraceReset.reset(this);',
+              '''            FileTraceReset.reset(this);
+                      Diagnostics.trace(this, "TEST 04 run start wallclock=" + System.currentTimeMillis());''')
+          (src / 'WormsProbe.java').write_text('package com.zettabridge.launcher;\n\nimport android.app.Activity;\nimport android.content.Context;\nimport android.content.ContextWrapper;\nimport android.content.pm.PackageInfo;\nimport java.io.File;\nimport java.io.FileInputStream;\nimport java.io.BufferedReader;\nimport java.io.InputStreamReader;\nimport java.nio.charset.StandardCharsets;\nimport java.util.concurrent.TimeUnit;\nimport java.util.regex.Matcher;\nimport java.util.regex.Pattern;\n\n/** Observes only. Does not modify license requests, responses, or game files. */\nfinal class WormsProbe {\n    private static final String ORIGINAL = "main.43.com.worms2armageddon.app.obb";\n    static void inspect(Activity a) {\n        if (!"com.worms2armageddon.app.Main".equals(a.getClass().getName())) return;\n        Context host = a.getBaseContext();\n        if (host instanceof PluginContext) host = ((ContextWrapper)host).getBaseContext();\n        try {\n            Context app = a.getApplicationContext();\n            String pkg = app.getPackageName();\n            PackageInfo pi = a.getPackageManager().getPackageInfo(pkg, 0);\n            Diagnostics.trace(host, "Worms identity: activity=" + a.getPackageName()\n                    + " application=" + pkg + " packageInfo=" + pi.packageName\n                    + " versionCode=" + pi.versionCode + " uid=" + android.os.Process.myUid());\n            File obb = a.getObbDir();\n            Diagnostics.trace(host, "Worms activity OBB dir=" + obb + " application OBB dir=" + app.getObbDir());\n            if (obb != null) {\n                describe(host, "original", new File(obb, ORIGINAL));\n                describe(host, "packageInfo-derived", new File(obb, "main." + pi.versionCode + "." + pi.packageName + ".obb"));\n            }\n            // Downloader\'s actual helper methods: no file creation/deletion, no license call.\n            try {\n                Class<?> helpers = a.getClassLoader().loadClass("com.google.android.vending.expansion.downloader.Helpers");\n                java.lang.reflect.Method save = helpers.getDeclaredMethod("getSaveFilePath", Context.class);\n                java.lang.reflect.Method name = helpers.getDeclaredMethod("getExpansionAPKFileName", Context.class, boolean.class, int.class);\n                save.setAccessible(true);\n                name.setAccessible(true);\n                Object path = save.invoke(null, app);\n                Object filename = name.invoke(null, app, true, pi.versionCode);\n                Diagnostics.trace(host, "Downloader actual path=" + path + " filename=" + filename);\n                if (path instanceof String && filename instanceof String) describe(host, "downloader expected", new File((String)path, (String)filename));\n            } catch (Exception | LinkageError e) {\n                Diagnostics.trace(host, "Downloader helper probe unavailable: " + e.getClass().getSimpleName());\n            }\n        } catch (Exception | LinkageError e) {\n            Diagnostics.trace(host, "Worms identity/OBB probe failed: " + e.getClass().getSimpleName() + ": " + e.getMessage());\n        }\n    }\n    private static void describe(Context host, String label, File f) {\n        boolean readable = false;\n        if (f.isFile()) {\n            try (FileInputStream in = new FileInputStream(f)) { readable = in.read() != -1; }\n            catch (Exception ignored) { }\n        }\n        Diagnostics.trace(host, "OBB " + label + " path=" + f + " exists=" + f.isFile() + " bytes=" + f.length() + " open=" + readable);\n    }\n    // The original APK\'s V2 listener logs responseCode directly to this tag.\n    // Only numeric response codes and fixed verification messages are returned, never payloads.\n    static String playResponse(Context context) {\n        java.lang.Process p = null;\n        try {\n            File dir = context.getExternalFilesDir(null);\n            if (dir == null) return "No run trace available";\n            String trace = new String(java.nio.file.Files.readAllBytes(new File(dir, "worms-java-trace.txt").toPath()), StandardCharsets.UTF_8);\n            Matcher start = Pattern.compile("TEST 04 run start wallclock=(\\\\d+)").matcher(trace);\n            if (!start.find()) return "No current run timestamp available";\n            long since = Long.parseLong(start.group(1));\n            p = new ProcessBuilder("logcat", "-d", "-t", "2000", "-v", "epoch", "-s", "LicensingServiceHelper:D").redirectErrorStream(true).start();\n            if (!p.waitFor(2, TimeUnit.SECONDS)) { p.destroyForcibly(); return "logcat timed out; no result confirmed"; }\n            Pattern code = Pattern.compile("responseCode:\\\\s*(-?\\\\d+)");\n            StringBuilder result = new StringBuilder();\n            try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {\n                String line;\n                while ((line = r.readLine()) != null) {\n                    Matcher stamp = Pattern.compile("^\\\\s*(\\\\d+\\\\.\\\\d+)").matcher(line);\n                    if (!stamp.find() || Double.parseDouble(stamp.group(1)) * 1000 < since) continue;\n                    Matcher m = code.matcher(line);\n                    if (m.find()) result.append("Play responseCode: ").append(m.group(1)).append(\'\\n\');\n                    if (line.contains("JWS verification succeeded")) result.append("Original guest signature verification succeeded\\n");\n                    if (line.contains("JWS verification failed")) result.append("Original guest signature verification failed\\n");\n                    if (line.contains("RemoteException in checkLicenseV2")) result.append("Guest reported RemoteException in checkLicenseV2\\n");\n                }\n            }\n            return result.length() == 0 ? "No matching logcat response available; licensing result unknown" : result.toString();\n        } catch (Exception e) {\n            return "logcat unavailable: " + e.getClass().getSimpleName();\n        } finally { if (p != null) p.destroy(); }\n    }\n}\n')
+          print('TEST 04 read-only diagnostics applied')
+          PY
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libboost-dev
+          sdkmanager "ndk;29.0.14206865" "platforms;android-35" "platforms;android-36"
+
+      - name: Build Afterlife
+        run: |
+          export NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          export ANDROID_NDK_HOME="$NDK"
+          export NDK_HOST=linux-x86_64
+
+          chmod +x tools/*.sh
+
+          tools/extract_sysroot.sh
+          tools/build_guest.sh
+
+          mkdir -p build/boost-headers
+          ln -sfn /usr/include/boost build/boost-headers/boost
+
+          cmake -S . -B build/android-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DZB_BUILD_TESTS=OFF \
+            -DBoost_INCLUDE_DIR="$PWD/build/boost-headers"
+
+          ninja -C build/android-arm64 zbridge zbproxy
+
+          tools/make_launcher_bundle.sh
+
+          cd android/launcher
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Afterlife-Worms-TEST-04
+          path: android/launcher/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

@@ -1,0 +1,69 @@
+name: Build Afterlife Manager APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libboost-dev
+          sdkmanager "ndk;29.0.14206865" "platforms;android-35" "platforms;android-36"
+
+      - name: Build Afterlife
+        run: |
+          export NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          export ANDROID_NDK_HOME="$NDK"
+          export NDK_HOST=linux-x86_64
+
+          chmod +x tools/*.sh
+
+          tools/extract_sysroot.sh
+          tools/build_guest.sh
+
+          mkdir -p build/boost-headers
+          ln -sfn /usr/include/boost build/boost-headers/boost
+
+          cmake -S . -B build/android-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DZB_BUILD_TESTS=OFF \
+            -DBoost_INCLUDE_DIR="$PWD/build/boost-headers"
+
+          ninja -C build/android-arm64 zbridge zbproxy
+
+          tools/make_launcher_bundle.sh
+
+          cd android/launcher
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Afterlife-Manager-TEST
+          path: android/launcher/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

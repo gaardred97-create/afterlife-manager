@@ -1,0 +1,143 @@
+name: Build Afterlife Worms TEST 01
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/worms-test.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Apply Worms TEST 01
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          src = Path('android/launcher/app/src/main/java/com/zettabridge/launcher')
+
+          def replace(path, old, new):
+              text = path.read_text()
+              if text.count(old) != 1:
+                  raise SystemExit(f'Unexpected source: {path}')
+              path.write_text(text.replace(old, new, 1))
+
+          replace(src / 'PluginContext.java',
+              '    @Override\n    public File getObbDir() {',
+              '''    // TEST 01: legacy read check for Worms' explicitly imported expansion file only.
+              @Override
+              public int checkSelfPermission(String permission) {
+                  if ("com.worms2armageddon.app".equals(plugin.packageName)
+                          && "android.permission.READ_EXTERNAL_STORAGE".equals(permission)) {
+                      boolean readable = false;
+                      File dir = getObbDir();
+                      if (dir != null) {
+                          File obb = new File(dir, "main.43.com.worms2armageddon.app.obb");
+                          if (obb.isFile() && obb.length() == 92275725L) {
+                              try (FileInputStream in = new FileInputStream(obb)) {
+                                  readable = in.read() != -1;
+                              } catch (java.io.IOException | SecurityException ignored) {
+                                  // Fall back to the real host permission result.
+                              }
+                          }
+                      }
+                      String result = "Worms TEST 01: imported OBB readable=" + readable;
+                      Log.i("zb-launcher", result);
+                      try {
+                          File reports = getBaseContext().getExternalFilesDir(null);
+                          if (reports != null) {
+                              java.nio.file.Files.write(new File(reports, "worms-storage-test.txt").toPath(),
+                                      result.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                          }
+                      } catch (java.io.IOException | RuntimeException ignored) { }
+                      // Virtual answer only; no Android storage permission is granted to the host.
+                      if (readable) return PackageManager.PERMISSION_GRANTED;
+                  }
+                  return super.checkSelfPermission(permission);
+              }
+
+              @Override
+              public File getObbDir() {''')
+
+          replace(src / 'Diagnostics.java',
+              '        if (file == null || !file.isFile()) return null;\n        try {\n            String text = new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);\n            return text.isEmpty() ? null : text;',
+              '''        try {
+                      String text = file != null && file.isFile()
+                              ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
+                      File dir = context.getExternalFilesDir(null);
+                      File storage = dir == null ? null : new File(dir, "worms-storage-test.txt");
+                      if (storage != null && storage.isFile()) {
+                          text += "\\n" + new String(Files.readAllBytes(storage.toPath()), StandardCharsets.UTF_8);
+                      }
+                      return text.isEmpty() ? null : text;''')
+
+          replace(Path('android/launcher/app/build.gradle.kts'),
+              'applicationId = "etonedemid.afterlife.manager"',
+              'applicationId = "etonedemid.afterlife.manager.wormstest01"')
+          replace(Path('android/launcher/app/build.gradle.kts'),
+              'versionName = "0.1.2"', 'versionName = "0.1.2-worms-test01"')
+          replace(Path('android/launcher/app/src/main/AndroidManifest.xml'),
+              'android:label="Afterlife Manager"', 'android:label="Afterlife Worms TEST 01"')
+          print('Worms TEST 01 source patch applied')
+          PY
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build clang libboost-dev
+          sdkmanager "ndk;29.0.14206865" "platforms;android-35" "platforms;android-36"
+
+      - name: Build Afterlife
+        run: |
+          export NDK="$ANDROID_HOME/ndk/29.0.14206865"
+          export ANDROID_NDK_HOME="$NDK"
+          export NDK_HOST=linux-x86_64
+
+          chmod +x tools/*.sh
+
+          tools/extract_sysroot.sh
+          tools/build_guest.sh
+
+          mkdir -p build/boost-headers
+          ln -sfn /usr/include/boost build/boost-headers/boost
+
+          cmake -S . -B build/android-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DZB_BUILD_TESTS=OFF \
+            -DBoost_INCLUDE_DIR="$PWD/build/boost-headers"
+
+          ninja -C build/android-arm64 zbridge zbproxy
+
+          tools/make_launcher_bundle.sh
+
+          cd android/launcher
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Afterlife-Worms-TEST-01
+          path: android/launcher/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
